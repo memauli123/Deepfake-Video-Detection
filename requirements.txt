@@ -12,3 +12,4 @@ scikit-learn
 
 # Planned demo dependency; the dashboard is not part of the initial baseline.
 streamlit
+plotly
