@@ -39,3 +39,21 @@ Use a descriptive feature branch for each task, keep `main` stable, and open a p
 ## Requirements source
 
 The project presentation is the primary requirements source. Planned behavior is not implemented functionality: check the roadmap and future evaluation results before making claims about model performance or generalization.
+
+
+## Create a 2,000-video pilot manifest
+
+The pilot generator reads the existing source-aware FF-C23 CSV and writes a separate manifest plus a JSON summary. It preserves the input split assignment when every source group is assigned to exactly one recognized split, each split contains both labels, and the proportions are within five percentage points of the requested ratios. Otherwise, it creates new deterministic group-level splits. It samples videos within assigned groups, aims for the requested REAL/FAKE targets, and distributes fake videos as evenly as possible among the manipulation categories. Source groups are never divided across splits. Counts can fall short of targets when the source-group or category availability makes an exact target infeasible.
+
+In a Kaggle notebook, first clone this repository into `/kaggle/working/Deepfake-Video-Detection` and attach the manifest dataset under `/kaggle/input`. Then run:
+
+```bash
+%cd /kaggle/working/Deepfake-Video-Detection
+!python scripts/create_pilot_manifest.py \\
+  --input-manifest "$(find /kaggle/input -type f -name ff_c23_manifest.csv -print -quit)" \\
+  --output-manifest /kaggle/working/ff_c23_pilot_manifest.csv \\
+  --target-real 1000 --target-fake 1000 --seed 42 \\
+  --train-ratio 0.70 --val-ratio 0.15 --test-ratio 0.15
+```
+
+The command leaves the original manifest untouched. It writes `ff_c23_pilot_manifest.csv` and `ff_c23_pilot_manifest_summary.json` in `/kaggle/working`. The pilot CSV keeps the input columns, with selected rows and group-safe split values. The JSON and console summary include selected total and class counts, class counts per split, manipulation-category counts, unique source groups, source groups crossing splits, duplicate paths, missing required values, seed, and whether the original split was preserved. Download both output files from the Kaggle notebook's output panel if needed.
