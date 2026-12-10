@@ -9,7 +9,6 @@ from pathlib import Path
 
 import numpy as np
 import torch
-from sklearn.metrics import accuracy_score, f1_score, precision_score, recall_score, roc_auc_score
 from torch import nn
 from torch.utils.data import DataLoader
 
@@ -18,6 +17,8 @@ from deepfake_detection.models.fusion import SpatialFrequencyTemporalDetector
 
 
 def run_epoch(model, loader, device, criterion=None, optimizer=None):
+    from sklearn.metrics import accuracy_score, f1_score, precision_score, recall_score, roc_auc_score
+
     training = optimizer is not None
     model.train(training)
     total_loss = 0.0
@@ -60,6 +61,8 @@ def main() -> int:
     parser.add_argument("--epochs", type=int, default=8)
     parser.add_argument("--batch-size", type=int, default=2)
     parser.add_argument("--learning-rate", type=float, default=1e-4)
+    parser.add_argument("--spatial-checkpoint", type=Path, default=None,
+                        help="Optional spatial baseline checkpoint used to initialize the ResNet")
     parser.add_argument("--fine-tune-layer4", action="store_true")
     parser.add_argument("--no-pretrained", action="store_true")
     parser.add_argument("--seed", type=int, default=42)
@@ -88,6 +91,16 @@ def main() -> int:
         pretrained_spatial=not args.no_pretrained,
         trainable_spatial_stages=trainable_stages,
     ).to(device)
+    if args.spatial_checkpoint is not None:
+        if not args.spatial_checkpoint.is_file():
+            parser.error(f"spatial checkpoint does not exist: {args.spatial_checkpoint}")
+        spatial_saved = torch.load(args.spatial_checkpoint, map_location=device, weights_only=False)
+        state = spatial_saved.get("model_state_dict", {})
+        backbone_state = {key.removeprefix("backbone."): value
+                          for key, value in state.items() if key.startswith("backbone.")}
+        if not backbone_state:
+            parser.error("spatial checkpoint contains no backbone.* weights")
+        model.spatial.backbone.load_state_dict(backbone_state, strict=True)
     criterion = nn.CrossEntropyLoss(weight=torch.tensor(weights, dtype=torch.float32, device=device))
     optimizer = torch.optim.AdamW((parameter for parameter in model.parameters() if parameter.requires_grad),
                                   lr=args.learning_rate)
@@ -111,6 +124,8 @@ def main() -> int:
                 "temporal_layers": 2, "normalization": "ImageNet",
                 "trainable_spatial_stages": list(trainable_stages),
                 "seed": args.seed, "dataset_dir": str(args.dataset_dir),
+                "initialized_from_spatial_checkpoint": (str(args.spatial_checkpoint)
+                                                         if args.spatial_checkpoint else None),
                 "epoch": epoch, "validation_metrics": validation_metrics,
             }, checkpoint_path)
         else:
@@ -128,6 +143,8 @@ def main() -> int:
         "test": test_metrics, "seed": args.seed, "device": str(device),
         "pretrained_spatial": not args.no_pretrained,
         "fine_tuned_spatial_stages": list(trainable_stages),
+        "initialized_from_spatial_checkpoint": (str(args.spatial_checkpoint)
+                                                 if args.spatial_checkpoint else None),
         "video_counts_after_crop_filter": {split: len(dataset) for split, dataset in datasets.items()},
         "excluded_no_face_counts": {split: dataset.excluded_video_count for split, dataset in datasets.items()},
     }

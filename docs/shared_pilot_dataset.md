@@ -87,12 +87,13 @@ The fused detector applies the spatial encoder and frequency CNN to correspondin
 
 ## Train and run the fused classifier
 
-Once preprocessing completes, train the fused model (which trains the frequency, temporal, fusion, and classifier layers while keeping the spatial ResNet backbone frozen by default):
+Once preprocessing completes, you can first train the spatial baseline using the command in `docs/spatial_training.md`. Then initialize the fused run with that spatial checkpoint. The fused run trains the frequency, temporal, fusion, and video-classifier layers while keeping the spatial ResNet backbone frozen by default:
 
 ```bash
 !python -m deepfake_detection.train_fusion \
   --dataset-dir /kaggle/working/shared_pilot_dataset \
   --output-dir /kaggle/working/fusion_run \
+  --spatial-checkpoint /kaggle/working/spatial_run_frozen/spatial_resnet18_best.pt \
   --epochs 8 --batch-size 2 --learning-rate 0.0001
 ```
 
