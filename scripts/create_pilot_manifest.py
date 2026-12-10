@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import hashlib
 import json
 import random
 import sys
@@ -19,6 +20,12 @@ from typing import Iterable
 SPLITS = ("train", "validation", "test")
 REQUIRED_COLUMNS = ("video_path", "label", "manipulation", "source_id", "split")
 LABEL_NAMES = {0: "REAL", 1: "FAKE"}
+
+
+def stable_video_id(video_path: str) -> str:
+    """Create a deterministic identifier that is independent of branch and split."""
+    canonical_path = video_path.strip().replace("\\", "/")
+    return hashlib.sha256(canonical_path.encode("utf-8")).hexdigest()[:16]
 
 
 def read_manifest(path: Path) -> list[dict[str, str]]:
@@ -36,6 +43,7 @@ def read_manifest(path: Path) -> list[dict[str, str]]:
 
     missing = Counter()
     seen_paths: set[str] = set()
+    seen_video_ids: set[str] = set()
     duplicates = 0
     for number, row in enumerate(rows, start=2):
         for column in REQUIRED_COLUMNS[:-1]:
@@ -57,6 +65,12 @@ def read_manifest(path: Path) -> list[dict[str, str]]:
         row["source_id"] = (row.get("source_id") or "").strip()
         row["manipulation"] = (row.get("manipulation") or "").strip()
         row["split"] = (row.get("split") or "").strip().lower()
+        if "video_id" in row and (row.get("video_id") or "").strip():
+            video_id = row["video_id"].strip()
+            if video_id in seen_video_ids:
+                raise ValueError(f"Input manifest has duplicate video_id value: {video_id}")
+            seen_video_ids.add(video_id)
+            row["video_id"] = video_id
         if label == 0 and row["manipulation"].casefold() != "original":
             raise ValueError(f"REAL video must have manipulation='original': {path_value}")
         if label == 1 and row["manipulation"].casefold() == "original":
@@ -232,9 +246,15 @@ def generate_pilot(
         group_splits = assign_group_splits(rows, ratios, seed)
 
     candidates: dict[str, list[dict[str, str]]] = defaultdict(list)
+    generated_ids: dict[str, str] = {}
     for row in rows:
         selected = dict(row)
         selected["split"] = group_splits[row["source_id"]]
+        video_id = (row.get("video_id") or "").strip() or stable_video_id(row["video_path"])
+        if video_id in generated_ids and generated_ids[video_id] != row["video_path"]:
+            raise ValueError(f"Generated video_id collision for {row['video_path']} and {generated_ids[video_id]}")
+        generated_ids[video_id] = row["video_path"]
+        selected["video_id"] = video_id
         candidates[selected["split"]].append(selected)
 
     rng = random.Random(seed)
@@ -346,7 +366,7 @@ def generate_pilot(
     missing_required = sum(
         not (row.get(column) or "").strip()
         for row in selected_rows
-        for column in REQUIRED_COLUMNS
+        for column in (*REQUIRED_COLUMNS, "video_id")
     )
     labels = Counter(int(row["label"]) for row in selected_rows)
     categories = Counter(row["manipulation"] for row in selected_rows if int(row["label"]) == 1)
@@ -389,6 +409,8 @@ def write_pilot(
     pilot, summary = generate_pilot(rows, target_real, target_fake, seed, ratios)
     output_manifest.parent.mkdir(parents=True, exist_ok=True)
     fields = list(rows[0].keys())
+    if "video_id" not in fields:
+        fields.insert(1, "video_id")
     with output_manifest.open("w", newline="", encoding="utf-8") as stream:
         writer = csv.DictWriter(stream, fieldnames=fields, extrasaction="ignore")
         writer.writeheader()

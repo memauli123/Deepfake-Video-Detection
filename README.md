@@ -56,4 +56,7 @@ In a Kaggle notebook, first clone this repository into `/kaggle/working/Deepfake
   --train-ratio 0.70 --val-ratio 0.15 --test-ratio 0.15
 ```
 
-The command leaves the original manifest untouched. It writes `ff_c23_pilot_manifest.csv` and `ff_c23_pilot_manifest_summary.json` in `/kaggle/working`. The pilot CSV keeps the input columns, with selected rows and group-safe split values. The JSON and console summary include selected total and class counts, class counts per split, manipulation-category counts, unique source groups, source groups crossing splits, duplicate paths, missing required values, seed, and whether the original split was preserved. Download both output files from the Kaggle notebook's output panel if needed.
+The command leaves the original manifest untouched. It writes `ff_c23_pilot_manifest.csv` and `ff_c23_pilot_manifest_summary.json` in `/kaggle/working`. The pilot CSV keeps the input columns and adds a stable `video_id`, with selected rows and group-safe split values. The JSON and console summary include selected total and class counts, class counts per split, manipulation-category counts, unique source groups, source groups crossing splits, duplicate paths, missing required values, seed, and whether the original split was preserved. Download both output files from the Kaggle notebook's output panel if needed.
+
+
+To build the single shared face-crop cache for all three model branches, persist and reuse it across Kaggle notebooks, and load its RGB/spatial frame views, follow the [shared pilot dataset guide](docs/shared_pilot_dataset.md). The guide documents the spatial ResNet-18, frequency FFT/CNN, and temporal LSTM interfaces and their current implementation status.

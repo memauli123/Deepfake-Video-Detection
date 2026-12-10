@@ -4,7 +4,7 @@ from collections import defaultdict
 import csv
 import json
 
-from scripts.create_pilot_manifest import generate_pilot, write_pilot
+from scripts.create_pilot_manifest import generate_pilot, stable_video_id, write_pilot
 
 
 def synthetic_manifest():
@@ -109,6 +109,8 @@ def test_default_pilot_targets_and_six_category_coverage():
         assert abs(split_counts[split]["REAL"] - split_counts[split]["FAKE"]) <= 2
     assert summary["source_groups_crossing_splits"] == 0
     assert len(pilot) == 2000
+    assert len({row["video_id"] for row in pilot}) == len(pilot)
+    assert all(row["video_id"] == stable_video_id(row["video_path"]) for row in pilot)
 
 
 def test_reassigns_groups_when_input_split_leaks():

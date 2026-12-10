@@ -1,10 +1,11 @@
-"""Sample videos, align the highest-confidence RetinaFace and cache RGB crops."""
+"""Create one ordered face-crop cache reusable by the model branches."""
 
 from __future__ import annotations
 
 import argparse
 import csv
 import hashlib
+import json
 from pathlib import Path, PurePosixPath
 
 import cv2
@@ -22,11 +23,17 @@ TARGET_LANDMARKS = np.asarray(
 )
 
 
+def stable_video_id(video_path: str) -> str:
+    """Match the deterministic ID used by the pilot-manifest generator."""
+    canonical_path = video_path.strip().replace("\\", "/")
+    return hashlib.sha256(canonical_path.encode("utf-8")).hexdigest()[:16]
+
+
 def make_detector(threshold: float):
     try:
         from retinaface import RetinaFace
     except ImportError as exc:
-        raise RuntimeError('Install the optional dependency with: python -m pip install -e ".[retinaface]"') from exc
+        raise RuntimeError("Install RetinaFace first (see requirements.txt and docs/spatial_training.md)") from exc
 
     def detect(bgr: np.ndarray):
         result = RetinaFace.detect_faces(img_path=bgr, threshold=threshold)
@@ -85,26 +92,60 @@ def main() -> int:
                if not args.dataset_root.joinpath(*PurePosixPath(row["video_path"]).parts).is_file()]
     if missing:
         raise FileNotFoundError(f"{len(missing)} manifest video paths are missing under {args.dataset_root}; first: {missing[0]}")
-    detect = make_detector(args.threshold)
     args.output_dir.mkdir(parents=True, exist_ok=True)
+    id_to_path: dict[str, str] = {}
+    for row in videos:
+        video_id = (row.get("video_id") or "").strip() or stable_video_id(row["video_path"])
+        if video_id in id_to_path and id_to_path[video_id] != row["video_path"]:
+            raise ValueError(f"Duplicate video_id {video_id!r} for different video paths")
+        id_to_path[video_id] = row["video_path"]
+        row["video_id"] = video_id
+
+    # Persist the exact video-level labels, source groups, splits, and IDs next
+    # to the crops so downstream notebooks use this same pilot definition.
+    manifest_path = args.output_dir / "video_manifest.csv"
+    manifest_fields = list(videos[0].keys())
+    if "video_id" not in manifest_fields:
+        manifest_fields.insert(1, "video_id")
+    with manifest_path.open("w", newline="", encoding="utf-8") as stream:
+        writer = csv.DictWriter(stream, fieldnames=manifest_fields, extrasaction="ignore")
+        writer.writeheader()
+        writer.writerows(videos)
+
+    detect = make_detector(args.threshold)
     index_path = args.output_dir / "crop_index.csv"
-    fields = ["video_path", "frame_index", "timestamp_ms", "crop_path", "status", "detector", "threshold"]
+    fields = [
+        "video_id", "video_path", "label", "manipulation", "source_id", "split",
+        "frame_index", "timestamp_ms", "crop_path", "status", "detector", "threshold",
+        "image_width", "image_height", "color_space", "pixel_encoding",
+    ]
     counts = {"ok": 0, "no_face": 0, "unreadable": 0}
+    videos_with_crops = 0
     with index_path.open("w", newline="", encoding="utf-8") as stream:
         writer = csv.DictWriter(stream, fieldnames=fields)
         writer.writeheader()
         for video_number, row in enumerate(videos, start=1):
+            metadata = {
+                "video_id": row["video_id"],
+                "video_path": row["video_path"],
+                "label": row["label"],
+                "manipulation": row.get("manipulation", ""),
+                "source_id": row["source_id"],
+                "split": row["split"],
+            }
             relative = PurePosixPath(row["video_path"])
             video_file = args.dataset_root.joinpath(*relative.parts)
             capture = cv2.VideoCapture(str(video_file))
             frame_count = int(capture.get(cv2.CAP_PROP_FRAME_COUNT)) if capture.isOpened() else 0
-            digest = hashlib.sha1(row["video_path"].encode("utf-8")).hexdigest()[:16]
             frame_indices = sample_indices(frame_count, args.frames_per_video)
+            successful_before = counts["ok"]
             if not frame_indices:
                 counts["unreadable"] += 1
-                writer.writerow({"video_path": row["video_path"], "frame_index": -1,
-                                 "timestamp_ms": "", "crop_path": "", "status": "unreadable",
-                                 "detector": "RetinaFace-5-landmark", "threshold": args.threshold})
+                writer.writerow({**metadata, "frame_index": -1, "timestamp_ms": "",
+                                 "crop_path": "", "status": "unreadable",
+                                 "detector": "RetinaFace-5-landmark", "threshold": args.threshold,
+                                 "image_width": 224, "image_height": 224,
+                                 "color_space": "RGB", "pixel_encoding": "uint8"})
             for frame_index in frame_indices:
                 capture.set(cv2.CAP_PROP_POS_FRAMES, frame_index)
                 ok, bgr = capture.read()
@@ -115,20 +156,56 @@ def main() -> int:
                     if rgb is None:
                         status = "no_face"
                     else:
-                        out = args.output_dir / "crops" / digest / f"{frame_index:08d}.jpg"
+                        relative_crop_path = PurePosixPath("crops") / row["video_id"] / f"{frame_index:08d}.jpg"
+                        out = args.output_dir.joinpath(*relative_crop_path.parts)
                         out.parent.mkdir(parents=True, exist_ok=True)
                         if cv2.imwrite(str(out), cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR), [cv2.IMWRITE_JPEG_QUALITY, 95]):
-                            status, crop_path = "ok", str(out.resolve())
+                            status, crop_path = "ok", relative_crop_path.as_posix()
                         else:
                             status = "unreadable"
                 counts[status] += 1
-                writer.writerow({"video_path": row["video_path"], "frame_index": frame_index,
+                writer.writerow({**metadata, "frame_index": frame_index,
                                  "timestamp_ms": f"{timestamp:.3f}", "crop_path": crop_path,
-                                 "status": status, "detector": "RetinaFace-5-landmark", "threshold": args.threshold})
+                                 "status": status, "detector": "RetinaFace-5-landmark",
+                                 "threshold": args.threshold, "image_width": 224, "image_height": 224,
+                                 "color_space": "RGB", "pixel_encoding": "uint8"})
             capture.release()
+            if counts["ok"] > successful_before:
+                videos_with_crops += 1
             if video_number % 100 == 0 or video_number == len(videos):
                 print(f"Processed {video_number}/{len(videos)} videos; crop counts={counts}", flush=True)
+    source_hash = hashlib.sha256(args.manifest.read_bytes()).hexdigest()
+    metadata = {
+        "schema_version": 1,
+        "dataset_type": "shared_face_crop_cache",
+        "video_manifest": manifest_path.name,
+        "crop_index": index_path.name,
+        "crop_root": "crops",
+        "source_manifest_sha256": source_hash,
+        "source_manifest_filename": args.manifest.name,
+        "input_manifest_video_count": len(rows),
+        "processed_video_count": len(videos),
+        "frames_per_video_requested": args.frames_per_video,
+        "sampling_policy": "uniformly spaced source frame indices; ascending frame_index order",
+        "detector": "RetinaFace-5-landmark",
+        "threshold": args.threshold,
+        "alignment": "five-point similarity alignment to 224x224 RGB",
+        "crop_encoding": "JPEG quality 95, decoded as RGB uint8; no normalization stored",
+        "branch_inputs": {
+            "spatial": "rgb_frames normalized at load time with ImageNet mean/std",
+            "frequency": "rgb_frames retained in [0,1], passed to fft_magnitude_spectrum",
+            "temporal": "use ascending frame_indices and timestamps_ms; concatenate aligned spatial/frequency features per frame",
+        },
+        "frame_outcome_counts": counts,
+        "videos_with_successful_crops": videos_with_crops,
+        "videos_without_successful_crops": len(videos) - videos_with_crops,
+        "complete_manifest_processed": not bool(args.limit),
+    }
+    metadata_path = args.output_dir / "dataset_metadata.json"
+    metadata_path.write_text(json.dumps(metadata, indent=2) + "\n", encoding="utf-8")
+    print(f"Video manifest: {manifest_path.resolve()}")
     print(f"Crop index: {index_path.resolve()}")
+    print(f"Dataset metadata: {metadata_path.resolve()}")
     print(f"Final frame outcomes: {counts}")
     if args.limit:
         print("NOTE: limited run; do not train or report metrics from this crop index")

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import csv
-import random
 from collections import defaultdict
 from pathlib import Path
 
@@ -13,37 +12,7 @@ from torch import Tensor
 from torch.utils.data import Dataset
 from torchvision.transforms import functional as TF
 
-
-IMAGENET_MEAN = (0.485, 0.456, 0.406)
-IMAGENET_STD = (0.229, 0.224, 0.225)
-
-
-def validate_manifest(path: Path) -> list[dict[str, str]]:
-    """Load and validate a source-aware video manifest before training."""
-    required = {"video_path", "label", "source_id", "split"}
-    with path.open(newline="", encoding="utf-8-sig") as stream:
-        rows = list(csv.DictReader(stream))
-    if not rows:
-        raise ValueError(f"Manifest is empty: {path}")
-    if not required.issubset(rows[0]):
-        raise ValueError(f"Manifest needs columns: {sorted(required)}")
-    group_splits: dict[str, set[str]] = defaultdict(set)
-    split_labels: dict[str, set[int]] = defaultdict(set)
-    for row in rows:
-        if not row["source_id"].strip() or row["split"] not in {"train", "validation", "test"}:
-            raise ValueError("Manifest has empty source IDs or non-final split values")
-        label = int(row["label"])
-        if label not in (0, 1):
-            raise ValueError(f"Expected binary label 0/1, received {label}")
-        group_splits[row["source_id"]].add(row["split"])
-        split_labels[row["split"]].add(label)
-    crossing = [group for group, splits in group_splits.items() if len(splits) != 1]
-    if crossing:
-        raise ValueError(f"Source groups cross splits ({len(crossing)} groups)")
-    for split in ("train", "validation", "test"):
-        if split_labels.get(split) != {0, 1}:
-            raise ValueError(f"Split {split!r} must contain both labels; got {split_labels.get(split)}")
-    return rows
+from deepfake_detection.data.manifest import IMAGENET_MEAN, IMAGENET_STD, validate_manifest
 
 
 class FaceCropVideoDataset(Dataset[tuple[Tensor, Tensor, str]]):
@@ -62,14 +31,17 @@ class FaceCropVideoDataset(Dataset[tuple[Tensor, Tensor, str]]):
         if not selected:
             raise ValueError(f"No manifest videos for split={split!r}")
         self.manifest_video_count = len(selected)
-        crops: dict[str, list[Path]] = defaultdict(list)
+        crops: dict[str, list[tuple[int, Path]]] = defaultdict(list)
         with crop_index.open(newline="", encoding="utf-8-sig") as stream:
             for row in csv.DictReader(stream):
                 if row.get("status") == "ok" and row.get("video_path") in selected:
-                    crops[row["video_path"]].append(Path(row["crop_path"]))
+                    crop_path = Path(row["crop_path"])
+                    if not crop_path.is_absolute():
+                        crop_path = crop_index.parent / crop_path
+                    crops[row["video_path"]].append((int(row["frame_index"]), crop_path))
         self.records = []
         for video_path, row in selected.items():
-            crop_paths = sorted(crops.get(video_path, []))
+            crop_paths = [path for _, path in sorted(crops.get(video_path, []))]
             if crop_paths:
                 self.records.append((video_path, int(row["label"]), crop_paths))
         if not self.records:
