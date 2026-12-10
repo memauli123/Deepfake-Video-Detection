@@ -2,9 +2,9 @@
 
 ## Data contract
 
-The manifest supplies video labels and splits. Code refuses empty source IDs, unassigned splits, group overlap, or splits without both classes. Source IDs inferred from filenames are provisional and require manual verification against dataset metadata and files before training. The code can check that its supplied IDs do not cross splits; that check alone does not establish that the split is leakage-free. The crop cache stores aligned 224 x 224 RGB face crops plus a status row for each sampled frame, allowing the frequency branch to reuse exactly the same face pixels. Spatial tensors receive ImageNet normalization; retain the unnormalized cache for frequency input.
+The source-aware manifest is authoritative for video labels and splits. Code refuses empty source IDs, unassigned splits, group overlap, or splits without both classes. The crop cache stores aligned 224 x 224 RGB face crops plus a status row for each sampled frame, allowing the frequency branch to reuse exactly the same face pixels. Spatial tensors receive ImageNet normalization; retain the unnormalized cache for frequency input.
 
-Initial preprocessing uses RetinaFace five-landmark detections, confidence threshold 0.90, uniformly spaced frames, and a five-point similarity alignment. It selects the highest-confidence face (face area breaks ties). Failed detections are recorded and never replaced by full frames. Training excludes videos with no successful crops and repeats the final successful crop to pad short videos to ten frames. Report detection failure counts.
+Initial preprocessing uses RetinaFace five-landmark detections, confidence threshold 0.90, uniformly spaced frames, and a five-point similarity alignment. It selects the highest-confidence face (face area breaks ties). Failed detections are recorded and never replaced by full frames. Training excludes videos with no successful crops and right-pads batches with an explicit mask; padded frames are excluded from video-level averaging. Report detection failure counts.
 
 ## Kaggle run
 
@@ -13,7 +13,8 @@ Attach `xdxd003/ff-c23` to a Kaggle notebook and attach/copy the validated 7,000
 The RetinaFace project documents a PyTorch backend extra in its current [installation instructions](https://github.com/serengil/retinaface#installation). From the repository root:
 
 ```bash
-python -m pip install -e ".[retinaface]"
+python -m pip install -e .
+python -m pip install "retina-face[pytorch]"
 python -m deepfake_detection.data.prepare_faces \
   --manifest /kaggle/input/<manifest-dataset>/ff_c23_manifest.csv \
   --dataset-root /kaggle/input/datasets/xdxd003/ff-c23/FaceForensics++_C23 \
@@ -22,12 +23,12 @@ python -m deepfake_detection.data.prepare_faces \
 
 The first, limited run checks the detector and paths. Inspect the crops and `crop_index.csv`, then rerun without `--limit` to prepare the full cache. Do not train or report metrics from the limited cache.
 
-Run the frozen-backbone baseline:
+Run the frozen-backbone baseline after generating `ff_c23_pilot_manifest.csv` and `/kaggle/working/shared_pilot_dataset`:
 
 ```bash
 python -m deepfake_detection.train_spatial \
-  --manifest /kaggle/input/<manifest-dataset>/ff_c23_manifest.csv \
-  --crop-index /kaggle/working/ff_c23_faces/crop_index.csv \
+  --manifest /kaggle/working/shared_pilot_dataset/video_manifest.csv \
+  --crop-index /kaggle/working/shared_pilot_dataset/crop_index.csv \
   --output-dir /kaggle/working/spatial_run_frozen --epochs 10 --batch-size 4
 ```
 
@@ -35,8 +36,8 @@ Compare later-layer fine-tuning in a separate experiment:
 
 ```bash
 python -m deepfake_detection.train_spatial \
-  --manifest /kaggle/input/<manifest-dataset>/ff_c23_manifest.csv \
-  --crop-index /kaggle/working/ff_c23_faces/crop_index.csv \
+  --manifest /kaggle/working/shared_pilot_dataset/video_manifest.csv \
+  --crop-index /kaggle/working/shared_pilot_dataset/crop_index.csv \
   --output-dir /kaggle/working/spatial_run_layer4 --epochs 10 --batch-size 2 \
   --fine-tune-layer4 --learning-rate 0.0001
 ```
@@ -45,4 +46,4 @@ The training script selects by validation loss, early-stops after three stale ep
 
 ## Teacher demo
 
-Install the package with the RetinaFace extra using `python -m pip install -e ".[retinaface]"`, then run `streamlit run app.py`. Set the checkpoint path and upload a short video. The app uses the same RetinaFace alignment and shows detected crops, per-frame scores, and a simple mean video score. This is not a learned temporal or fused model. Add frequency/fusion, Grad-CAM, and experiment history in later phases.
+Install the package and run `streamlit run app.py`. Set the checkpoint path and upload a short video. The app supports both a spatial baseline checkpoint and a fused spatial-frequency-temporal checkpoint. It shows aligned crops and a video score. The fused checkpoint still needs to be trained and validated before its output is presented as a project result. Add Grad-CAM and experiment history in later phases.

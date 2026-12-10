@@ -2,11 +2,11 @@
 
 Student project: **Continual Spatial-Frequency-Temporal Learning for Generalizable Deepfake Video Detection**.
 
-The project explores a detector that combines spatial, frequency, and temporal evidence to classify real and manipulated media. On `integration/pilot-dataset`, shared crop loading, a spatial ResNet-18 baseline, frequency FFT/CNN feature extractor, and mask-aware temporal BiLSTM are wired for synthetic input checks. Full dataset training, branch-level evaluation, fusion training, and explainability are not complete.
+The project explores a detector that combines spatial, frequency, and temporal evidence to classify real and manipulated media. On `integration/pilot-dataset`, shared crop loading, a spatial ResNet-18 baseline, frequency FFT/CNN, mask-aware temporal BiLSTM, a trainable fused classifier, and upload-time inference are implemented. Full dataset training and evaluation have not yet been run; explainability remains unfinished.
 
 ## Project status
 
-Development is phased. The code paths share a manifest and crop cache; only the spatial training loop is currently provided. See [the shared dataset guide](docs/shared_pilot_dataset.md), [roadmap](docs/roadmap.md), and [spatial training guide](docs/spatial_training.md).
+Development is phased. Spatial-only and fused training commands are provided, and both use the shared manifest and crop cache. See [the shared dataset guide](docs/shared_pilot_dataset.md), [roadmap](docs/roadmap.md), and [spatial training guide](docs/spatial_training.md).
 
 ## Create a 2,000-video pilot manifest
 

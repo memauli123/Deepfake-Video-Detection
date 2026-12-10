@@ -10,7 +10,7 @@ from PIL import Image
 from deepfake_detection.data.frequency_dataset import FrequencyFaceCropDataset
 from deepfake_detection.data.shared_dataset import SharedFaceCropDataset, collate_shared_videos
 from deepfake_detection.models.frequency_cnn import FrequencyCNN
-from deepfake_detection.models.spatial_cnn import SpatialCNN
+from deepfake_detection.models.fusion import SpatialFrequencyTemporalDetector
 from deepfake_detection.models.temporal import TemporalLSTM
 
 
@@ -91,17 +91,17 @@ def test_synthetic_end_to_end_shared_crops_through_three_branches(tmp_path):
         (x["video_id"], x["label"].item(), x["split"]) for x in f]
     batch = collate_shared_videos(f)
     valid = ~batch["padding_mask"]
-    spatial_model = SpatialCNN(pretrained=False).eval()
-    frequency_model = FrequencyCNN().eval()
+    model = SpatialFrequencyTemporalDetector(pretrained_spatial=False,
+                                             temporal_hidden_size=8, temporal_layers=1).eval()
+    observed_shapes = {}
+    model.spatial.backbone.register_forward_hook(
+        lambda _module, _inputs, output: observed_shapes.update(spatial=tuple(output.shape)))
+    model.frequency.classifier.register_forward_hook(
+        lambda _module, _inputs, output: observed_shapes.update(frequency=tuple(output.shape)))
     with torch.inference_mode():
-        spatial_features = spatial_model.extract_features(batch["spatial_frames"][valid])
-        frequency_features = frequency_model.extract_features(batch["frequency_spectra"][valid])
-        fused = torch.cat((spatial_features, frequency_features), dim=-1)
-        fused_padded = fused.new_zeros((*valid.shape, 640)); fused_padded[valid] = fused
-        temporal_model = TemporalLSTM(input_size=640, hidden_size=8, num_layers=1).eval()
-        seq, video = temporal_model(fused_padded, lengths=batch["lengths"], padding_mask=batch["padding_mask"])
-    assert spatial_features.shape == (5, 512)
-    assert frequency_features.shape == (5, 128)
-    assert seq.shape == (2, 3, 16) and video.shape == (2, 16)
+        logits = model(batch["spatial_frames"], batch["rgb_frames"],
+                       lengths=batch["lengths"], padding_mask=batch["padding_mask"])
+    assert observed_shapes == {"spatial": (5, 512), "frequency": (5, 128)}
+    assert logits.shape == (2, 2) and torch.isfinite(logits).all()
     assert batch["frame_indices"][0, :2].tolist() == [1, 4]
     assert batch["frame_indices"][1, :3].tolist() == [1, 3, 8]

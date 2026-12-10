@@ -83,7 +83,28 @@ Use `split="train"`, `"validation"`, or `"test"` in every branch. Never regenera
 
 The pilot manifest records its seed, requested targets, category/split counts, and whether the full manifest split was preserved. The crop metadata records the SHA-256 of the source pilot manifest, detector, threshold, frame sampling policy, and extraction outcomes. Re-running the crop pipeline with the same manifest/settings deterministically selects source frame indices and crop filenames, although library/model-version changes can alter detector results or JPEG bytes.
 
-The adapters and synthetic tests verify runtime compatibility of all three model components against the shared crops. They do not represent full training, model-quality evaluation, learned spatial/frequency fusion, explainability, or real Kaggle-data validation. This branch does not yet include a frequency trainer, temporal classifier/trainer, or trained temporal checkpoint. Review the source-group mappings and crop quality before reporting performance.
+The fused detector applies the spatial encoder and frequency CNN to corresponding valid frames, concatenates 512+128 features, runs the mask-aware temporal BiLSTM, and predicts one video label. The spatial-only and fused training scripts use source-aware splits and the shared crop cache. Synthetic tests verify runtime paths, but no training or model-quality evaluation has yet been run on FF-C23. The temporal component is trained as part of the fused model; there is not a separate frequency-only or temporal-only training script yet. Review source-group mappings and crop quality before reporting results.
+
+## Train and run the fused classifier
+
+Once preprocessing completes, train the fused model (which trains the frequency, temporal, fusion, and classifier layers while keeping the spatial ResNet backbone frozen by default):
+
+```bash
+!python -m deepfake_detection.train_fusion \
+  --dataset-dir /kaggle/working/shared_pilot_dataset \
+  --output-dir /kaggle/working/fusion_run \
+  --epochs 8 --batch-size 2 --learning-rate 0.0001
+```
+
+For a later fine-tuning experiment, add `--fine-tune-layer4`; this makes the spatial ResNet's final block trainable. Save `spatiotemporal_fusion_best.pt` from the Kaggle output. For the spatial baseline instead, run `python -m deepfake_detection.train_spatial` with the original manifest and crop-index paths as shown in `docs/spatial_training.md`.
+
+After downloading either checkpoint to `outputs/`, run:
+
+```bash
+streamlit run app.py
+```
+
+The dashboard recognizes fused checkpoints by their `model_type` metadata and otherwise loads the spatial baseline format. It samples video frames, applies the same RetinaFace alignment helper, and runs the model. For image uploads, use an already aligned face crop. The displayed fake-class score is not calibrated confidence. A full dataset training run and a held-out video demo are still required before presenting performance claims.
 
 ## Exact Kaggle setup and generation commands
 
