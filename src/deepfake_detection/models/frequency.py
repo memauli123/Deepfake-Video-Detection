@@ -1,38 +1,23 @@
+"""Frequency-domain transforms for RGB face crops."""
 
 import torch
+from torch import Tensor
 
 
-def fft_magnitude_spectrum(images: torch.Tensor) -> torch.Tensor:
+def fft_magnitude_spectrum(images: Tensor) -> Tensor:
+    """Return centered log-magnitude FFT spectra for ``(B, C, H, W)`` RGB.
+
+    Input pixels must be floating point in [0, 1], decoded from the shared
+    crop cache before any ImageNet normalization.
     """
-    Convert a batch of images into log-scaled FFT magnitude spectra.
-
-    Args:
-        images: Float tensor with shape (B, C, H, W).
-
-    Returns:
-        Frequency spectrum with shape (B, C, H, W).
-    """
-
-    if not isinstance(images, torch.Tensor):
-        raise TypeError("images must be a PyTorch tensor")
-
-    if images.ndim != 4:
-        raise ValueError(
-            "Expected input shape (B, C, H, W), "
-            f"but received {tuple(images.shape)}"
-        )
-
+    if images.ndim != 4 or images.shape[1] != 3:
+        raise ValueError(f"Expected (B, 3, H, W), got {tuple(images.shape)}")
     if not images.is_floating_point():
-        raise TypeError("images must contain floating-point values")
-
-    # Apply 2D FFT across height and width.
-    fft_result = torch.fft.fft2(images, dim=(-2, -1))
-
-    # Move zero frequency components to the center.
-    fft_shifted = torch.fft.fftshift(fft_result, dim=(-2, -1))
-
-    # Calculate magnitude and apply logarithmic scaling.
-    magnitude = torch.abs(fft_shifted)
-    log_magnitude = torch.log1p(magnitude)
-
-    return log_magnitude
+        raise TypeError("images must be floating point")
+    if not torch.isfinite(images).all():
+        raise ValueError("images contain non-finite values")
+    if images.numel() and (images.min() < 0 or images.max() > 1):
+        raise ValueError("frequency inputs must be RGB pixels in [0, 1]")
+    spectrum = torch.fft.fft2(images, dim=(-2, -1))
+    spectrum = torch.fft.fftshift(spectrum, dim=(-2, -1))
+    return torch.log1p(spectrum.abs())

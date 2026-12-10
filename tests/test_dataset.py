@@ -1,10 +1,12 @@
 
 from deepfake_detection.data.dataset import DeepfakeVideoDataset
+from conftest import write_minimal_manifest
 
 
-def test_dataset():
+def test_dataset(synthetic_video, tmp_path):
+    manifest_path = write_minimal_manifest(tmp_path / "manifest.csv", tmp_path / "synthetic.avi")
     dataset = DeepfakeVideoDataset(
-        manifest_path="data/splits/manifest.csv",
+        manifest_path=manifest_path,
         split="train",
         num_frames=10,
         image_size=224

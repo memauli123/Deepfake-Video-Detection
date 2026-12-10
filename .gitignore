@@ -37,3 +37,15 @@ reports/figures/
 .ipynb_checkpoints/
 
 data/*.mp4
+
+# Dataset manifests, shared crop caches, and source media must stay local.
+data/splits/
+data/shared_pilot_dataset/
+shared_pilot_dataset/
+ff_c23_faces/
+crops/
+video_manifest.csv
+crop_index.csv
+*.mp4
+*.mov
+*.avi

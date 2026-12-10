@@ -1,107 +1,60 @@
+"""Mask-aware temporal BiLSTM over frame-level fused features."""
 
 import torch
-import torch.nn as nn
+from torch import Tensor, nn
+from torch.nn.utils.rnn import pack_padded_sequence, pad_packed_sequence
 
 
 class TemporalLSTM(nn.Module):
-    """
-    LSTM-based temporal feature extractor.
+    """Bidirectional LSTM accepting padded ``(B, T, D)`` sequences.
 
-    Input:
-        (B, T, input_size)
-
-    Outputs:
-        sequence_output: (B, T, hidden_size * directions)
-        video_features:  (B, hidden_size * directions)
+    ``padding_mask`` follows PyTorch key-padding convention: True marks a
+    padded frame. Valid frames must be left-aligned/right-padded. The returned
+    sequence tensor is zero at padded positions; video features use the true
+    final forward/backward states from packed sequences.
     """
 
-    def __init__(
-        self,
-        input_size=640,
-        hidden_size=256,
-        num_layers=2,
-        bidirectional=True,
-        dropout=0.2
-    ):
+    def __init__(self, input_size: int = 640, hidden_size: int = 256,
+                 num_layers: int = 2, bidirectional: bool = True, dropout: float = 0.2):
         super().__init__()
-
-        if input_size <= 0:
-            raise ValueError("input_size must be positive")
-
-        if hidden_size <= 0:
-            raise ValueError("hidden_size must be positive")
-
-        if num_layers <= 0:
-            raise ValueError("num_layers must be positive")
-
-        if not 0 <= dropout < 1:
-            raise ValueError("dropout must be between 0 and 1")
-
+        if input_size < 1 or hidden_size < 1 or num_layers < 1:
+            raise ValueError("input_size, hidden_size and num_layers must be positive")
         self.input_size = input_size
         self.hidden_size = hidden_size
         self.num_layers = num_layers
         self.bidirectional = bidirectional
-
         self.num_directions = 2 if bidirectional else 1
+        self.lstm = nn.LSTM(input_size, hidden_size, num_layers=num_layers,
+                            batch_first=True, bidirectional=bidirectional,
+                            dropout=dropout if num_layers > 1 else 0.0)
 
-        self.lstm = nn.LSTM(
-            input_size=input_size,
-            hidden_size=hidden_size,
-            num_layers=num_layers,
-            batch_first=True,
-            bidirectional=bidirectional,
-            dropout=dropout if num_layers > 1 else 0.0
-        )
-
-    def forward(self, features):
-        """
-        Args:
-            features: Tensor of shape (B, T, input_size)
-
-        Returns:
-            sequence_output:
-                LSTM output for every frame.
-
-            video_features:
-                Final video-level temporal representation.
-        """
-
-        if not isinstance(features, torch.Tensor):
-            raise TypeError("features must be a PyTorch tensor")
-
-        if features.ndim != 3:
-            raise ValueError(
-                "Expected input shape (B, T, input_size), "
-                f"received {tuple(features.shape)}"
-            )
-
-        if not features.is_floating_point():
-            raise TypeError("features must contain floating-point values")
-
-        if features.shape[1] == 0:
-            raise ValueError("The frame sequence cannot be empty")
-
-        if features.shape[2] != self.input_size:
-            raise ValueError(
-                f"Expected {self.input_size} features per frame, "
-                f"received {features.shape[2]}"
-            )
-
-        # Process the sequence through the LSTM.
-        sequence_output, (hidden_state, cell_state) = self.lstm(
-            features
-        )
-
-        # Get the final layer's hidden states.
-        if self.bidirectional:
-            forward_hidden = hidden_state[-2]
-            backward_hidden = hidden_state[-1]
-
-            video_features = torch.cat(
-                (forward_hidden, backward_hidden),
-                dim=1
-            )
+    def forward(self, features: Tensor, lengths: Tensor | None = None,
+                padding_mask: Tensor | None = None) -> tuple[Tensor, Tensor]:
+        if features.ndim != 3 or features.shape[-1] != self.input_size:
+            raise ValueError(f"Expected (B, T, {self.input_size}), got {tuple(features.shape)}")
+        batch, steps, _ = features.shape
+        if batch < 1 or steps < 1:
+            raise ValueError("batch and sequence dimensions must be non-empty")
+        if padding_mask is not None:
+            if padding_mask.shape != (batch, steps) or padding_mask.dtype != torch.bool:
+                raise ValueError("padding_mask must be boolean with shape (B, T)")
+            inferred = (~padding_mask).sum(dim=1)
+            expected = torch.arange(steps, device=features.device)[None, :] >= inferred[:, None]
+            if not torch.equal(expected, padding_mask.to(features.device)):
+                raise ValueError("only right-padding is supported; valid frames must be contiguous")
+            if lengths is not None and not torch.equal(lengths.to(inferred.device), inferred):
+                raise ValueError("lengths and padding_mask disagree")
+            lengths = inferred
+        if lengths is None:
+            lengths = torch.full((batch,), steps, dtype=torch.long, device=features.device)
         else:
-            video_features = hidden_state[-1]
-
-        return sequence_output, video_features
+            lengths = torch.as_tensor(lengths, dtype=torch.long, device=features.device)
+        if lengths.shape != (batch,) or (lengths < 1).any() or (lengths > steps).any():
+            raise ValueError("lengths must have shape (B,) with values in [1, T]")
+        packed = pack_padded_sequence(features, lengths.detach().cpu(), batch_first=True,
+                                      enforce_sorted=False)
+        packed_output, (hidden, _) = self.lstm(packed)
+        sequence, _ = pad_packed_sequence(packed_output, batch_first=True, total_length=steps)
+        hidden = hidden.view(self.num_layers, self.num_directions, batch, self.hidden_size)[-1]
+        video = (torch.cat((hidden[0], hidden[1]), dim=-1) if self.bidirectional else hidden[0])
+        return sequence, video
