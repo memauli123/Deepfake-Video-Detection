@@ -36,12 +36,13 @@ class SharedFaceCropDataset(Dataset[dict[str, object]]):
     versioned Kaggle notebook output without rewriting the crop index.
     """
 
-    def __init__(self, dataset_dir: Path, split: str):
+    def __init__(self, dataset_dir: Path, split: str, *, manifest_path: Path | None = None,
+                 crop_index_path: Path | None = None):
         if split not in {"train", "validation", "test"}:
             raise ValueError("split must be train, validation, or test")
         self.dataset_dir = Path(dataset_dir)
-        self.manifest_path = self.dataset_dir / "video_manifest.csv"
-        self.crop_index_path = self.dataset_dir / "crop_index.csv"
+        self.manifest_path = Path(manifest_path) if manifest_path else self.dataset_dir / "video_manifest.csv"
+        self.crop_index_path = Path(crop_index_path) if crop_index_path else self.dataset_dir / "crop_index.csv"
         if not self.manifest_path.is_file() or not self.crop_index_path.is_file():
             raise FileNotFoundError(
                 "Shared dataset must contain video_manifest.csv and crop_index.csv: "
@@ -143,3 +144,35 @@ class SharedFaceCropDataset(Dataset[dict[str, object]]):
             "rgb_frames": rgb_frames,
             "spatial_frames": spatial_frames,
         }
+
+
+def collate_shared_videos(samples: list[dict[str, object]]) -> dict[str, object]:
+    """Right-pad video frame tensors and mark padding with a True mask value."""
+    if not samples:
+        raise ValueError("cannot collate an empty video batch")
+    lengths = torch.tensor([len(sample["frame_indices"]) for sample in samples], dtype=torch.long)
+    if (lengths <= 0).any():
+        raise ValueError("every collated video must have at least one successful crop")
+    max_frames = int(lengths.max())
+    batch: dict[str, object] = {
+        "video_id": [sample["video_id"] for sample in samples],
+        "video_path": [sample["video_path"] for sample in samples],
+        "source_id": [sample["source_id"] for sample in samples],
+        "manipulation": [sample["manipulation"] for sample in samples],
+        "split": [sample["split"] for sample in samples],
+        "label": torch.stack([sample["label"] for sample in samples]),
+        "lengths": lengths,
+        "padding_mask": torch.arange(max_frames).unsqueeze(0) >= lengths.unsqueeze(1),
+    }
+    for key, pad_value in (("rgb_frames", 0.0), ("spatial_frames", 0.0),
+                           ("frequency_spectra", 0.0),
+                           ("frame_indices", -1), ("timestamps_ms", -1.0)):
+        if key not in samples[0]:
+            continue
+        shape = (len(samples), max_frames, *samples[0][key].shape[1:])
+        padded = samples[0][key].new_full(shape, pad_value)
+        for row, sample in enumerate(samples):
+            count = int(lengths[row])
+            padded[row, :count] = sample[key]
+        batch[key] = padded
+    return batch

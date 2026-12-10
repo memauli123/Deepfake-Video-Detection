@@ -13,7 +13,8 @@ from sklearn.metrics import accuracy_score, f1_score, precision_score, recall_sc
 from torch import nn
 from torch.utils.data import DataLoader
 
-from deepfake_detection.data.face_dataset import FaceCropVideoDataset, validate_manifest
+from deepfake_detection.data.manifest import validate_manifest
+from deepfake_detection.data.shared_dataset import SharedFaceCropDataset, collate_shared_videos
 from deepfake_detection.models.spatial_cnn import SpatialCNN
 
 
@@ -21,10 +22,15 @@ def evaluate(model, loader, device, criterion):
     model.eval()
     all_labels, all_probs, total_loss, total = [], [], 0.0, 0
     with torch.inference_mode():
-        for frames, labels, _ in loader:
+        for batch_data in loader:
+            frames = batch_data["spatial_frames"].to(device)
+            labels = batch_data["label"]
+            mask = batch_data["padding_mask"].to(device)
             batch, time, channels, height, width = frames.shape
-            logits = model(frames.to(device).reshape(batch * time, channels, height, width))
-            video_logits = logits.reshape(batch, time, -1).mean(dim=1)
+            flat_logits = model(frames[~mask])
+            logits = flat_logits.new_zeros((batch, time, flat_logits.shape[-1]))
+            logits[~mask] = flat_logits
+            video_logits = torch.stack([logits[i, ~mask[i]].mean(dim=0) for i in range(batch)])
             loss = criterion(video_logits, labels.to(device))
             total_loss += float(loss) * batch
             total += batch
@@ -58,18 +64,20 @@ def main() -> int:
     if torch.cuda.is_available():
         torch.cuda.manual_seed_all(args.seed)
     rows = validate_manifest(args.manifest)
-    datasets = {split: FaceCropVideoDataset(args.manifest, args.crop_index, split, args.frames_per_video)
+    datasets = {split: SharedFaceCropDataset(args.crop_index.parent, split,
+                  manifest_path=args.manifest, crop_index_path=args.crop_index)
                for split in ("train", "validation", "test")}
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     for split, dataset in datasets.items():
-        actual_labels = {label for _, label, _ in dataset.records}
+        actual_labels = {int(video["label"]) for video, _ in dataset.records}
         if actual_labels != {0, 1}:
             raise ValueError(f"Face-cropped {split} split lost a class; detected label set: {actual_labels}")
     loaders = {split: DataLoader(dataset, batch_size=args.batch_size,
                                  shuffle=split == "train", num_workers=2,
-                                 pin_memory=device.type == "cuda")
+                                 pin_memory=device.type == "cuda",
+                                 collate_fn=collate_shared_videos)
                for split, dataset in datasets.items()}
-    train_counts = np.bincount([label for _, label, _ in datasets["train"].records], minlength=2)
+    train_counts = np.bincount([int(video["label"]) for video, _ in datasets["train"].records], minlength=2)
     weights = len(datasets["train"]) / (2 * np.maximum(train_counts, 1))
     model = SpatialCNN(pretrained=not args.no_pretrained,
                        trainable_stages=("layer4",) if args.fine_tune_layer4 else ()).to(device)
@@ -84,11 +92,16 @@ def main() -> int:
     for epoch in range(1, args.epochs + 1):
         model.train()
         running, seen = 0.0, 0
-        for frames, labels, _ in loaders["train"]:
+        for batch_data in loaders["train"]:
+            frames = batch_data["spatial_frames"]
+            labels = batch_data["label"]
+            mask = batch_data["padding_mask"].to(device)
             batch, time, channels, height, width = frames.shape
             optimizer.zero_grad(set_to_none=True)
-            logits = model(frames.to(device).reshape(batch * time, channels, height, width))
-            video_logits = logits.reshape(batch, time, -1).mean(dim=1)
+            flat_logits = model(frames.to(device)[~mask])
+            logits = flat_logits.new_zeros((batch, time, flat_logits.shape[-1]))
+            logits[~mask] = flat_logits
+            video_logits = torch.stack([logits[i, ~mask[i]].mean(dim=0) for i in range(batch)])
             loss = criterion(video_logits, labels.to(device))
             loss.backward()
             optimizer.step()

@@ -1,12 +1,31 @@
 # Deepfake Video Detection
 
-Student project: **Continual Spatial-Frequency-Temporal Learning for Generalizable Deepfake Video Detection under Unseen Manipulations**.
+Student project: **Continual Spatial-Frequency-Temporal Learning for Generalizable Deepfake Video Detection**.
 
-The project explores a detector that combines spatial, frequency, and (in a later phase) temporal evidence to classify real and manipulated media. The planned outputs include a confidence estimate and an explainability view. This repository currently contains project documentation and setup scaffolding only; no detection model has been implemented or evaluated yet.
+The project explores a detector that combines spatial, frequency, and temporal evidence to classify real and manipulated media. On `integration/pilot-dataset`, shared crop loading, a spatial ResNet-18 baseline, frequency FFT/CNN feature extractor, and mask-aware temporal BiLSTM are wired for synthetic input checks. Full dataset training, branch-level evaluation, fusion training, and explainability are not complete.
 
 ## Project status
 
-Development is planned in phases. Phase 1 is a spatial and frequency image baseline with an initial explainability output. Later phases add temporal modeling, a limited continual adaptation experiment, and a Streamlit demo. See [the roadmap](docs/roadmap.md) for scope and completion criteria.
+Development is phased. The code paths share a manifest and crop cache; only the spatial training loop is currently provided. See [the shared dataset guide](docs/shared_pilot_dataset.md), [roadmap](docs/roadmap.md), and [spatial training guide](docs/spatial_training.md).
+
+## Create a 2,000-video pilot manifest
+
+The pilot generator reads the existing source-aware FF-C23 CSV and writes a separate manifest plus a JSON summary. It preserves the input manifest's split assignment when every source group is assigned to exactly one recognized split. If the existing split is invalid or has source-group leakage, it creates new deterministic group-level splits. It samples videos within groups, aims for the requested REAL/FAKE targets, and distributes fake videos as evenly as possible among the manipulation categories. Source groups are never divided across splits. Counts can fall short of targets when the source-group or category availability makes an exact target infeasible.
+
+In a Kaggle notebook, first clone the repository into `/kaggle/working/Deepfake-Video-Detection` and attach the manifest dataset under `/kaggle/input`. Then run:
+
+```bash
+%cd /kaggle/working/Deepfake-Video-Detection
+!python scripts/create_pilot_manifest.py \
+  --input-manifest "$(find /kaggle/input -type f -name ff_c23_manifest.csv -print -quit)" \
+  --output-manifest /kaggle/working/ff_c23_pilot_manifest.csv \
+  --target-real 1000 --target-fake 1000 --seed 42 \
+  --train-ratio 0.70 --val-ratio 0.15 --test-ratio 0.15
+```
+
+The command leaves the original manifest untouched. It writes `ff_c23_pilot_manifest.csv` and `ff_c23_pilot_manifest_summary.json` in `/kaggle/working`. The pilot CSV keeps the input columns and adds a stable `video_id`, with selected rows and group-safe split values. The JSON and console summary include selected total and class counts, class counts per split, manipulation-category counts, unique source groups, source groups crossing splits, duplicate paths, missing required values, seed, and whether the original split was preserved. Download both output files from the Kaggle notebook's output panel if needed.
+
+To build the single shared face-crop cache for all three model branches, persist and reuse it across Kaggle notebooks, and load its RGB/spatial frame views, follow the [shared pilot dataset guide](docs/shared_pilot_dataset.md). The guide documents the spatial ResNet-18, frequency FFT/CNN, and temporal LSTM interfaces and their current implementation status.
 
 ## Setup
 
@@ -17,9 +36,11 @@ py -m venv .venv
 .venv\Scripts\Activate.ps1
 python -m pip install --upgrade pip
 python -m pip install -r requirements.txt
+python -m pip install -e .
+python -m pip install "retina-face[pytorch]"
 ```
 
-On macOS or Linux, activate the environment with `source .venv/bin/activate` instead. The repository does not include the FaceForensics++ dataset. Dataset access, permitted use, and the exact download procedure must be confirmed and documented before data preparation begins. Keep downloaded data and model checkpoints out of Git.
+On macOS or Linux, activate the environment with `source .venv/bin/activate` instead. Install the project with `python -m pip install -e .`, then install RetinaFace with its PyTorch backend. Videos, crops, local-path manifests, and checkpoints are excluded from Git; keep them in Kaggle or ignored local folders.
 
 ## Repository layout
 
@@ -39,24 +60,3 @@ Use a descriptive feature branch for each task, keep `main` stable, and open a p
 ## Requirements source
 
 The project presentation is the primary requirements source. Planned behavior is not implemented functionality: check the roadmap and future evaluation results before making claims about model performance or generalization.
-
-
-## Create a 2,000-video pilot manifest
-
-The pilot generator reads the existing source-aware FF-C23 CSV and writes a separate manifest plus a JSON summary. It preserves the input split assignment when every source group is assigned to exactly one recognized split, each split contains both labels, and the proportions are within five percentage points of the requested ratios. Otherwise, it creates new deterministic group-level splits. It samples videos within assigned groups, aims for the requested REAL/FAKE targets, and distributes fake videos as evenly as possible among the manipulation categories. Source groups are never divided across splits. Counts can fall short of targets when the source-group or category availability makes an exact target infeasible.
-
-In a Kaggle notebook, first clone this repository into `/kaggle/working/Deepfake-Video-Detection` and attach the manifest dataset under `/kaggle/input`. Then run:
-
-```bash
-%cd /kaggle/working/Deepfake-Video-Detection
-!python scripts/create_pilot_manifest.py \\
-  --input-manifest "$(find /kaggle/input -type f -name ff_c23_manifest.csv -print -quit)" \\
-  --output-manifest /kaggle/working/ff_c23_pilot_manifest.csv \\
-  --target-real 1000 --target-fake 1000 --seed 42 \\
-  --train-ratio 0.70 --val-ratio 0.15 --test-ratio 0.15
-```
-
-The command leaves the original manifest untouched. It writes `ff_c23_pilot_manifest.csv` and `ff_c23_pilot_manifest_summary.json` in `/kaggle/working`. The pilot CSV keeps the input columns and adds a stable `video_id`, with selected rows and group-safe split values. The JSON and console summary include selected total and class counts, class counts per split, manipulation-category counts, unique source groups, source groups crossing splits, duplicate paths, missing required values, seed, and whether the original split was preserved. Download both output files from the Kaggle notebook's output panel if needed.
-
-
-To build the single shared face-crop cache for all three model branches, persist and reuse it across Kaggle notebooks, and load its RGB/spatial frame views, follow the [shared pilot dataset guide](docs/shared_pilot_dataset.md). The guide documents the spatial ResNet-18, frequency FFT/CNN, and temporal LSTM interfaces and their current implementation status.

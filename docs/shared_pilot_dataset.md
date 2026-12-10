@@ -5,8 +5,8 @@ The pilot is a single video-level manifest and one aligned face-crop cache for a
 ## Inspected branch interfaces
 
 - **Spatial (`feature/spatial-branch`):** `SpatialCNN` accepts ImageNet-normalized `(B, 3, 224, 224)` frames. `extract_features` returns 512 features per frame. `FaceCropVideoDataset` already reads the crop index and normalizes crops; it has been updated to resolve portable relative crop paths and order crops by `frame_index`.
-- **Frequency (`feature/frequency-branch`):** `fft_magnitude_spectrum` accepts float RGB batches `(B, C, H, W)` and returns log FFT magnitude. `FrequencyCNN` maps each spectrum to 128 features. It has no shared-crop loader in that branch yet.
-- **Temporal (`feature/temporal-dashboard`):** `TemporalLSTM` is a prototype that accepts `(B, T, 640)` frame features, expected to be the concatenation of spatial 512 and frequency 128 features. It returns sequence features and a video vector; the prototype has no dataset loader, masking, classifier, or training loop.
+- **Frequency:** `FrequencyFaceCropDataset` wraps the common loader and derives FFT spectra from its unnormalized RGB `[0,1]` tensors. `FrequencyCNN` maps each frame spectrum to 128 features.
+- **Temporal:** `TemporalLSTM` consumes `(B,T,640)` fused features. It accepts per-video lengths or a boolean padding mask (`True` means padding), preserves right-padded sequences and returns zero sequence outputs at padded positions plus a valid final video vector.
 
 The shared crop dataset in this branch supplies the inputs and frame metadata for those interfaces. It does not claim to integrate or train the frequency or temporal models.
 
@@ -53,22 +53,29 @@ To reuse the data after a Kaggle session ends, save the notebook version with it
 
 ## Read the same rows in each branch
 
-Each notebook creates the shared loader once and selects a split from the single `video_manifest.csv`:
+Each notebook creates the shared loader once and selects a split from the single `video_manifest.csv`. No branch resamples videos or assigns splits. For variable valid crop counts, use the shared collator:
 
 ```python
 from pathlib import Path
-from deepfake_detection.data.shared_dataset import SharedFaceCropDataset
+from torch.utils.data import DataLoader
+from deepfake_detection.data.shared_dataset import SharedFaceCropDataset, collate_shared_videos
+from deepfake_detection.data.frequency_dataset import FrequencyFaceCropDataset
 
 shared_root = Path("/kaggle/input/<your-saved-output>/shared_pilot_dataset")
 train_data = SharedFaceCropDataset(shared_root, split="train")
 sample = train_data[0]
+train_batches = DataLoader(train_data, batch_size=8, shuffle=True,
+                           collate_fn=collate_shared_videos)
+frequency_data = FrequencyFaceCropDataset(shared_root, split="train")
 ```
 
 The same `sample` includes `video_id`, `video_path`, `label`, `source_id`, `split`, `frame_indices`, `timestamps_ms`, `rgb_frames`, and `spatial_frames`. The loader checks that crop-index metadata matches the video manifest, rejects duplicate frame indices, resolves relative crop paths, and returns successful frames in ascending source-frame order. Failed detections remain visible as gaps in the frame index/time sequence.
 
 - **Spatial:** pass `sample["spatial_frames"]` to `SpatialCNN.extract_features`; it has shape `(T, 3, 224, 224)` and returns `(T, 512)`.
-- **Frequency:** pass `sample["rgb_frames"]` to `fft_magnitude_spectrum`; the time dimension acts as the frame batch, producing `(T, 3, 224, 224)`. Pass that spectrum batch to `FrequencyCNN` for `(T, 128)`.
-- **Temporal:** concatenate the per-frame spatial and frequency outputs along the feature dimension in their existing frame order to get `(T, 640)`, then add the batch dimension for `TemporalLSTM`, `(1, T, 640)`. The current LSTM prototype does not accept a frame mask or sequence lengths; process one video at a time or implement masking before batching videos with different successful-frame counts.
+- **Frequency:** `FrequencyFaceCropDataset` returns the same metadata and frame order, plus `frequency_spectra`. It uses raw RGB `[0,1]`; do not ImageNet-normalize before FFT. `FrequencyCNN.extract_features` returns `(T,128)`.
+- **Temporal:** concatenate spatial `(T,512)` and frequency `(T,128)` vectors in the common frame order into `(T,640)`. Batch with `collate_shared_videos`; pass the resulting `lengths` and `padding_mask` to `TemporalLSTM`. This loader's `True` mask marks padding. Videos without any successful face crop are omitted consistently by all branches and counted by `excluded_video_count`.
+
+The spatial trainer also reads `SharedFaceCropDataset` and uses the same collator. It averages logits over valid frames only, rather than repeating the last crop to fill a fixed length. For manual spatial or frequency DataLoader batches, index valid frames with `~batch["padding_mask"]` before passing them to the CNNs.
 
 Use `split="train"`, `"validation"`, or `"test"` in every branch. Never regenerate the pilot manifest or select a new subset inside an individual branch notebook. Compare the attached `video_manifest.csv` hash/IDs and split counts if notebooks use separate saved copies.
 
@@ -76,4 +83,28 @@ Use `split="train"`, `"validation"`, or `"test"` in every branch. Never regenera
 
 The pilot manifest records its seed, requested targets, category/split counts, and whether the full manifest split was preserved. The crop metadata records the SHA-256 of the source pilot manifest, detector, threshold, frame sampling policy, and extraction outcomes. Re-running the crop pipeline with the same manifest/settings deterministically selects source frame indices and crop filenames, although library/model-version changes can alter detector results or JPEG bytes.
 
-The crop cache and loader are data plumbing only. They do not make the frequency or temporal prototype trained, evaluated, or integrated, and a crop-quality/source-group review is still needed before reporting model performance.
+The adapters and synthetic tests verify runtime compatibility of all three model components against the shared crops. They do not represent full training, model-quality evaluation, learned spatial/frequency fusion, explainability, or real Kaggle-data validation. This branch does not yet include a frequency trainer, temporal classifier/trainer, or trained temporal checkpoint. Review the source-group mappings and crop quality before reporting performance.
+
+## Exact Kaggle setup and generation commands
+
+Attach both the FF-C23 Kaggle dataset and the existing full manifest dataset to the notebook, then run:
+
+```bash
+%cd /kaggle/working
+!git clone --branch integration/pilot-dataset https://github.com/memauli123/Deepfake-Video-Detection.git
+%cd /kaggle/working/Deepfake-Video-Detection
+!python -m pip install -e .
+!python -m pip install "retina-face[pytorch]"
+!python scripts/create_pilot_manifest.py \
+  --input-manifest "$(find /kaggle/input -type f -name ff_c23_manifest.csv -print -quit)" \
+  --output-manifest /kaggle/working/ff_c23_pilot_manifest.csv \
+  --target-real 1000 --target-fake 1000 --seed 42 \
+  --train-ratio 0.70 --val-ratio 0.15 --test-ratio 0.15
+!python -m deepfake_detection.data.prepare_faces \
+  --manifest /kaggle/working/ff_c23_pilot_manifest.csv \
+  --dataset-root /kaggle/input/datasets/xdxd003/ff-c23/FaceForensics++_C23 \
+  --output-dir /kaggle/working/shared_pilot_dataset \
+  --frames-per-video 10
+```
+
+The manifest command produces a CSV and JSON summary; face preparation produces the shared folder described above. Persist the entire `shared_pilot_dataset/` directory as a Kaggle notebook output or versioned Kaggle Dataset, then attach that saved output to later notebooks. Do not attempt the 7,000-video source scan again in each branch notebook.
