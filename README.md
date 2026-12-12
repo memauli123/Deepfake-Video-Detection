@@ -12,7 +12,9 @@ DeepGuard AI is a student research prototype that classifies a video as REAL or 
 - The saved SFT checkpoint was trained for eight epochs and selects the best validation-loss epoch (epoch 8). Spatial-only and fusion model checkpoints are external artifacts; they are not in Git.
 - Streamlit uploads are passed through RetinaFace alignment and the trained SFT model. Explainability and continual learning pages remain placeholders for later project phases.
 
-## Confirmed evaluation
+## Reported pilot evaluation
+
+The metrics below are documented from the team's Kaggle evaluation. The checkpoint, per-video predictions, and metrics JSON are not included in this Git checkout, so a reviewer cannot recompute them from the repository alone.
 
 At the currently used 0.50 threshold, the held-out pilot test results for the SFT checkpoint are:
 
@@ -91,10 +93,22 @@ src/deepfake_detection/inference.py  Checkpoint loading and upload inference
 src/deepfake_detection/data/         Manifest, shared crops, alignment pipeline
 src/deepfake_detection/models/       Spatial, frequency, temporal, fusion models
 src/deepfake_detection/train_*.py    Spatial and SFT training scripts
-scripts/                             Pilot manifest tooling
+scripts/                             Manifest, metadata packaging, and pilot tooling
 docs/                                Dataset and experiment guides
 tests/                               Synthetic and model interface tests
 ```
+
+## Commands for contributors
+
+Run these from the repository root after activating the virtual environment:
+
+    python scripts/package_csvs.py --help
+    python scripts/build_manifest.py --help
+    python scripts/create_pilot_manifest.py --help
+    python -m deepfake_detection.train_spatial --help
+    python -m deepfake_detection.train_fusion --help
+
+The first three commands prepare/validate metadata; training commands require the shared crop cache and manifest described in the data guide. For dashboard inference, every teammate needs the same trusted fusion checkpoint shared separately and must set DEEPFAKE_CHECKPOINT in a local, ignored .env file. Do not commit the checkpoint, .env, dataset, or generated crops.
 
 ## Checks
 

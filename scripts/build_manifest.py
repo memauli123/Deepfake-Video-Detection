@@ -1,7 +1,7 @@
 """Build a reproducible source-grouped manifest from the Kaggle CSV archive.
 
 Example:
-    python build_manifest.py C:\\Users\\Hp\\Downloads\\faceforensics_metadata_csvs.zip
+    python scripts/build_manifest.py C:\\Users\\Hp\\Downloads\\faceforensics_metadata_csvs.zip
 
 The output defaults to data/processed/ff_c23_manifest.csv (ignored by Git).
 Source groups are inferred from the upstream FF++ and DeepFakeDetection
