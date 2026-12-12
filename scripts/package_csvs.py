@@ -1,7 +1,7 @@
 """Package the 10 FaceForensics metadata CSVs without including video files.
 
 Usage:
-    python package_csvs.py "D:\\datasets\\ff-c23"
+    python scripts/package_csvs.py "D:\\datasets\\ff-c23"
 
 The ZIP is written to the dataset root by default. Pass --output to choose a
 different destination. CSV paths inside the archive remain relative to root.
